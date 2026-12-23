@@ -88,7 +88,7 @@ for phone in "${list[@]}"; do
   for wait in 2 6 0; do   # the reference is the same, so ArabyBot never sends the message twice
     answer=$(send "$phone")
     code=${answer##*$'\n'}
-    [[ "$code" == 000 || "$code" == 429 || "$code" == 5?? ]] && ((wait > 0)) || break
+    if ((wait == 0)) || [[ "$code" != 000 && "$code" != 429 && "$code" != 5?? ]]; then break; fi
     sleep "$wait"
   done
   case "$code" in
