@@ -1,0 +1,29 @@
+name: WhatsApp Notify
+description: Tell your team on WhatsApp how a step ended, with the branch, the last change and the link to the build. From your own business number, over the official WhatsApp Business API.
+author: https://github.com/arabybot
+requirements:
+  - bash
+  - curl
+configuration:
+  properties:
+    to:
+      type: [string, array]
+      items:
+        type: string
+      minItems: 1
+    on:
+      type: string
+      enum: [failure, success, always]
+    template:
+      type: string
+    language:
+      type: string
+    from:
+      type: string
+    key-env:
+      type: string
+    key-secret:
+      type: string
+  required:
+    - to
+  additionalProperties: false

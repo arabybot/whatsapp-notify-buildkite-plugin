@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Tells the team on WhatsApp how the step ended. Whatever happens here, the step keeps its own result.
+set -uo pipefail
+export LC_ALL=C.UTF-8
+
+setting() {
+  local name="BUILDKITE_PLUGIN_WHATSAPP_NOTIFY_$1"
+  printf '%s' "${!name:-${2:-}}"
+}
+
+say() { printf 'WhatsApp: %s\n' "$*"; }
+skip() { say "$*"; exit 0; }
+missed() { printf '^^^ +++\n'; say "not sent. $*"; exit 0; }
+
+cut_to() { if ((${#2} > $1)); then printf '%s…' "${2:0:$(($1 - 1))}"; else printf '%s' "$2"; fi; }
+
+# A JSON string without its quotes. Control characters, line breaks among them, become spaces: WhatsApp refuses them in a variable.
+text() {
+  local s=${1//\\/\\\\}
+  printf '%s' "${s//\"/\\\"}" | LC_ALL=C tr -s '\001-\037' ' '
+}
+
+status=PASSED
+[[ "${BUILDKITE_COMMAND_EXIT_STATUS:-1}" == 0 ]] || status=FAILED   # not set at all: the step broke before its command
+[[ "${BUILDKITE_JOB_CANCELLED:-false}" != true ]] || status=CANCELLED
+
+case "$(setting ON failure)/$status" in
+  always/* | success/PASSED | failure/FAILED) ;;
+  *) skip "nothing to say, the step ended as $status" ;;
+esac
+
+secret=$(setting KEY_SECRET)
+if [[ -n "$secret" ]]; then
+  key=$(buildkite-agent secret get "$secret") || missed "The secret $secret could not be read."
+else
+  name=$(setting KEY_ENV ARABYBOT_KEY)
+  key=${!name:-}
+  [[ -n "$key" ]] || missed "No send key: set $name on the agent, or name a Buildkite secret in key-secret."
+fi
+[[ "$key" =~ ^abk_[A-Za-z0-9_-]+$ ]] || missed "The key does not look like an ArabyBot send key, which starts with abk_."
+
+phones=$(setting TO)
+for ((n = 0; ; n++)); do
+  phone=$(setting "TO_$n")
+  [[ -n "$phone" ]] || break
+  phones+=",$phone"
+done
+
+place="${BUILDKITE_ORGANIZATION_SLUG:-}/${BUILDKITE_PIPELINE_SLUG:-pipeline}"
+title=$(cut_to 120 "[$status] ${place#/} ${BUILDKITE_TAG:-${BUILDKITE_BRANCH:-}}")
+change=${BUILDKITE_MESSAGE:-}
+change=${change%%$'\n'*}
+[[ -z "${BUILDKITE_BUILD_AUTHOR:-}" ]] || change+=" ($BUILDKITE_BUILD_AUTHOR)"
+[[ -z "${BUILDKITE_LABEL:-}" ]] || change="$BUILDKITE_LABEL: $change"
+link="${BUILDKITE_BUILD_URL:-}${BUILDKITE_JOB_ID:+#$BUILDKITE_JOB_ID}"
+details="$(cut_to $((590 - ${#link})) "$change") $link"
+
+template=$(setting TEMPLATE)
+if [[ -n "$template" ]]; then
+  path=template
+  message="\"template\":\"$(text "$template")\",\"language\":\"$(text "$(setting LANGUAGE en)")\",\"variables\":[\"$(text "$title")\",\"$(text "$details")\"]"
+else
+  path=text
+  message="\"text\":\"$(text "$title")\\n\\n$(text "$details")\""
+fi
+from=$(setting FROM)
+from=${from//[^0-9]/}
+[[ -z "$from" ]] || message+=",\"from\":\"$from\""
+
+send() { # phone -> HTTP status on the last line, the answer above it. The key stays out of the process list.
+  printf '{"to":"%s","reference":"buildkite-%s-%s",%s}' "$1" "${BUILDKITE_JOB_ID:-${BUILDKITE_BUILD_ID:-0}}" "$1" "$message" |
+    curl -sS --max-time 20 -w '\n%{http_code}' -H 'Content-Type: application/json' -K <(printf 'header = "Authorization: Bearer %s"\n' "$key") \
+      --data-binary @- "${ARABYBOT_API:-https://app.arabybot.com/api/v1}/messages/$path" 2>&1
+}
+
+seen=' '
+IFS=$', \n' read -r -d '' -a list <<< "$phones"
+for phone in "${list[@]}"; do
+  phone=${phone//[^0-9]/}
+  phone=${phone#00}
+  if ((${#phone} < 8 || ${#phone} > 15)); then
+    say "a number was left out: write it with its country code, such as 201001234567"
+    continue
+  fi
+  [[ "$seen" != *" $phone "* ]] || continue
+  seen+="$phone "
+  short="${phone:0:4}...${phone: -3}"
+  for wait in 2 6 0; do   # the reference is the same, so ArabyBot never sends the message twice
+    answer=$(send "$phone")
+    code=${answer##*$'\n'}
+    [[ "$code" == 000 || "$code" == 429 || "$code" == 5?? ]] && ((wait > 0)) || break
+    sleep "$wait"
+  done
+  case "$code" in
+    200) say "sent to $short" ;;
+    202) say "handed over for $short, not confirmed yet" ;;
+    *)
+      reason=$(sed -nE 's/.*"message_en" *: *"([^"]*)".*/\1/p' <<< "$answer")
+      printf '^^^ +++\n'
+      say "$short was not reached (${code:-no answer}). ${reason:-ArabyBot did not say why.}"
+      ;;
+  esac
+done
+exit 0

@@ -1,0 +1,19 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: shellcheck hooks/pre-exit
+      - run: python3 tests/test_hook.py
+      - name: Buildkite's own linter
+        run: docker run --rm -v "$PWD:/plugin:ro" buildkite/plugin-linter --id arabybot/whatsapp-notify
